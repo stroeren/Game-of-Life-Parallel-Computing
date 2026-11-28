@@ -150,7 +150,12 @@ gens chosen for >= 1 s, first run of each configuration with `--check`. It write
 `bench/results/mpi_<host>.csv` and the table (speedup vs the serial kernel, efficiency, speedup
 vs p = 1, compute/comm split, measured vs modelled halo) to `bench/results/mpi_<host>.md`.
 
-Scaling results on the testbed: TODO(run `bench/mpi_sweep.sh` on the multicore testbed and
-paste `bench/results/mpi_<host>.md` here). The development container used for the implementation
-has one core, so only p = 1 was timed there (MPI overhead at p = 1: 1-8% vs the serial byte
-backend); it says nothing about scaling.
+Scaling results (host `DESKTOP-9OF28JE`, byte kernel, p <= 8; full tables in
+`bench/results/mpi_DESKTOP-9OF28JE.md`). At p = 8 every configuration reaches 4.6-5.0x the serial
+byte kernel (about 60% efficiency) at both N = 4096 and N = 16384, except block + nonblocking at
+N = 4096 (3.4x). Communication is 18-39% of the time at N = 4096 and 6-11% at N = 16384. Strips
+and blocks perform alike because the halo (about 8 KiB per rank per generation at N = 4096) is
+small. The flattening near 5x is consistent with a shared-memory-bandwidth limit, but memory
+bandwidth was not measured on this host, and its core count and memory specs are not recorded.
+Efficiency above 100% at p = 2 is probably a baseline/measurement effect and was not
+investigated. Not yet measured: the bitpack kernel, p = 16, and multiple nodes.

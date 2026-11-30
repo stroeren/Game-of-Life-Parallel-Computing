@@ -4,10 +4,11 @@
 All of it builds only when CMake finds a CUDA compiler. The backends register only when
 `cudaGetDeviceCount` reports a device at runtime.
 
-> **Status: not built or measured yet.** This was written on a machine with an
-> RTX 4070 Ti but no CUDA toolkit or host compiler, so nothing here has been compiled,
-> ctest has not been run, and the default block size has not been chosen by measurement
-> (see "Block size").
+> **Status: built, tested and measured on the course testbed** (NVIDIA GeForce RTX 5070,
+> 48 SMs, 48 MiB L2, CUDA 13.5; see docs/hardware.md). All 91 ctest tests pass, every run's
+> checksum matched the byte baseline, and the default block size (32x8) was chosen by the
+> block sweep. The expectations below were written before measuring; "Results" says which
+> held.
 
 ## Files
 
@@ -69,8 +70,19 @@ runtime (stderr shows which):
 bench/cuda_block_sweep.sh     # runs all four via bench/run.sh, prints the median table and the best per N
 ```
 
-The winner goes into `kDefaultBlock` in `cuda_shared.cu`. **Until that sweep has run, the
-default is 32x16, chosen by reasoning, not measurement.**
+The winner goes into `kDefaultBlock` in `cuda_shared.cu`. On the testbed it is **32x8**, the
+fastest block at every N (median cells/s, `bench/results/cuda_blocks/25-265K-10L-5070.csv`):
+
+| N | 16x16 | 32x8 | 32x16 | 32x32 |
+|---:|---:|---:|---:|---:|
+| 1024 | 9.382e10 | **9.405e10** | 8.663e10 | 5.226e10 |
+| 4096 | 1.017e11 | **1.017e11** | 9.359e10 | 5.460e10 |
+| 16384 | 6.809e10 | **7.804e10** | 6.642e10 | 3.841e10 |
+
+The reasoning below predicted 32x16 >= 32x8 > 16x16 > 32x32. The last place was right:
+32x32 is about half as fast as 32x8. The first was not: 32x8 beats 32x16 by 9-17% despite the
+higher halo overhead (1.33 vs 1.20), which already shows that halo traffic is not what
+limits this kernel (see "Results").
 
 | Block | Threads | Halo overhead (BX+2)(BY+2)/(BX*BY) | Resident blocks/SM (CC 8.9: 1536 threads, 24 blocks) | Occupancy |
 |---|---:|---:|---:|---:|
@@ -105,9 +117,23 @@ Bandwidth is `2 * bytes / s` (read + write), the same model as `gib_per_s`. The 
 `GPU copy kernel: X GiB/s (vec16, 1024 MiB per buffer)`, is what `bench/hwinfo.sh` writes
 into docs/hardware.md and what `bench/summarize.py` divides `cuda_*` GiB/s by.
 
-For the RTX 4070 Ti, NVIDIA's spec is 504 GB/s (192-bit GDDR6X at 21 Gbps), which is
-504 x 0.931 = **469.4 GiB/s** theoretical. Pass it to hwinfo as `GPU_SPEC_GBS=504`. The card
-has a 48 MB L2, so the 16 MiB copy (32 MiB moved) mostly measures L2.
+On the testbed's RTX 5070 the datasheet bandwidth is 672 GB/s, which is
+672 x 0.931 = **625.8 GiB/s** theoretical (`GPU_SPEC_GBS=672 bench/hwinfo.sh`). Measured
+(`bench/results/gpucopy_25-265K-10L-5070.txt`):
+
+| Buffer | vec16 | byte | memcpy |
+|---:|---:|---:|---:|
+| 16 MiB | 2194.5 | 859.7 | 1980.9 |
+| 64 MiB | 538.6 | 313.6 | 536.2 |
+| 256 MiB | 534.2 | 318.2 | 535.2 |
+| 1024 MiB | 534.2 | 318.6 | 534.7 |
+
+The copy ceiling is **534.2 GiB/s**, 85% of the datasheet value. The 16 MiB row (32 MiB
+moved) fits in the 48 MiB L2 and measures L2, not DRAM. One byte per thread reaches only
+about 318 GiB/s, 60% of the ceiling, before any Game of Life work: that is the fairer
+ceiling for the byte-grid kernels.
+
+(Written originally for an RTX 4070 Ti: 504 GB/s, 469.4 GiB/s theoretical, also 48 MB L2.)
 
 ## What to expect
 
@@ -126,22 +152,34 @@ has a 48 MB L2, so the 16 MiB copy (32 MiB moved) mostly measures L2.
 
 ## Results
 
-Not measured yet. On a Linux machine with an NVIDIA GPU and the CUDA toolkit:
+Measured on the course testbed (host `25-265K-10L-5070`) with `bench/run.sh cuda_naive
+cuda_shared` (median of 5 runs, `cuda_shared` at its default 32x8). Raw rows:
+`bench/results/25-265K-10L-5070.csv`. Kernel time only; the host copies are reported on
+stderr (about 13 GiB/s H2D and 6.7 GiB/s D2H at 256 MiB, from pageable memory).
 
-```
-cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && ctest --test-dir build --output-on-failure
-bench/gpu_copy.sh                       # copy-kernel ceiling -> bench/results/gpucopy_<host>.txt
-GPU_SPEC_GBS=504 bench/hwinfo.sh        # docs/hardware.md with both GPU rows
-bench/cuda_block_sweep.sh               # then set kDefaultBlock, rebuild
-bench/run.sh cuda_naive cuda_shared
-bench/summarize.py                      # cells/s, GiB/s, speedup vs byte, % of GPU copy kernel
-```
-
-| N | impl | cells/s | GiB/s | speedup vs byte | % of GPU copy kernel |
+| N | impl | cells/s | GiB/s | % of copy kernel (534.2) | % of byte copy (318.2) |
 |---:|---|---:|---:|---:|---:|
-| 1024 | cuda_naive | | | | |
-| 1024 | cuda_shared | | | | |
-| 4096 | cuda_naive | | | | |
-| 4096 | cuda_shared | | | | |
-| 16384 | cuda_naive | | | | |
-| 16384 | cuda_shared | | | | |
+| 1024 | cuda_naive | 7.633e10 | 142.18 | 27% | (L2) |
+| 1024 | cuda_shared | 9.406e10 | 175.20 | 33% | (L2) |
+| 4096 | cuda_naive | 8.094e10 | 150.76 | 28% | (L2) |
+| 4096 | cuda_shared | 1.018e11 | 189.53 | 35% | (L2) |
+| 16384 | cuda_naive | 7.898e10 | 147.12 | 28% | 46% |
+| 16384 | cuda_shared | 7.803e10 | 145.34 | 27% | 46% |
+
+What this shows against "What to expect":
+
+- **Shared-memory tiling helps only while the grid fits in L2.** At N = 1024 and 4096 (both
+  buffers within the 48 MiB L2) `cuda_shared` is 23-26% faster than `cuda_naive`. At
+  N = 16384 (2 x 256 MiB) the two are equal within 1.3%, `cuda_naive` slightly ahead. The
+  expectation that `cuda_shared` "should get closer" to the bandwidth limit did not hold:
+  the naive kernel's overlapping neighbor loads are already served by L1/L2, so the tile
+  saves cache traffic and modulos but not DRAM traffic.
+- **Neither kernel is DRAM-bound.** Both reach about 146 GiB/s at N = 16384, 27% of the copy
+  ceiling and 46% of the one-byte-per-thread copy. The common limit is the byte-per-cell
+  access pattern and the per-cell instruction count, not halo traffic: the block size with
+  the most halo (32x8) is the fastest.
+- **The bit-packed CPU code is faster.** `omp_simd` reaches 3.06e11 cells/s at N = 16384 and
+  1.80e11 at N = 32768 (DRAM-bound), 2.3-3.9x the best GPU rate here (7.80e10), although the
+  GPU has about 14x the memory bandwidth. The byte layout moves 8x more bytes per cell than
+  a bit-packed one, which points to `cuda_bitpack` (the stretch goal, not implemented) as
+  the next step.

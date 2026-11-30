@@ -15,9 +15,9 @@
 // load loop and the shared array are compile-time constants. The block sizes the prompt
 // asks to compare, 16x16, 32x8, 32x16 and 32x32, are all instantiated; GOL_CUDA_BLOCK
 // (e.g. GOL_CUDA_BLOCK=32x8) selects one at runtime and bench/cuda_block_sweep.sh runs all
-// four. kDefaultBlock is the default when GOL_CUDA_BLOCK is unset. It must be set to the
-// sweep's winner; until the sweep has run on a GPU it is 32x16, the size with the
-// lowest halo overhead that still allows several resident blocks per SM (docs/cuda.md).
+// four. kDefaultBlock is the default when GOL_CUDA_BLOCK is unset. It is the sweep's
+// winner on the course testbed (RTX 5070): 32x8 was fastest at N = 1024, 4096 and 16384
+// (docs/cuda.md, bench/results/cuda_blocks/).
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -79,7 +79,7 @@ void launch_tiles(const uint8_t* in, uint8_t* out, int n) {
 
 enum class Block { k16x16, k32x8, k32x16, k32x32 };
 
-constexpr Block kDefaultBlock = Block::k32x16;  // provisional: set to the sweep's winner
+constexpr Block kDefaultBlock = Block::k32x8;  // winner of bench/cuda_block_sweep.sh on the testbed
 
 const char* block_name(Block b) {
     switch (b) {

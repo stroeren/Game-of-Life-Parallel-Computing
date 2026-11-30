@@ -2,10 +2,11 @@
 
 `src/omp/omp.cpp`, impls `omp_byte`, `omp_bitpack`, `omp_simd` (`omp_simd` only with AVX2).
 
-> **Status: not built or measured yet.** This was written on a machine with no compiler
-> toolchain, so the code below has not been compiled, ctest has not been run, and no numbers
-> exist. The analysis in "Why static and dynamic perform as they do" is a prediction to
-> check against the sweep, not a result.
+> **Status: built, tested and measured on the course testbed** (Intel Core Ultra 7 265K,
+> GCC 13.3, see docs/hardware.md). All 91 ctest tests pass, and every sweep point's checksum
+> matched the byte baseline. "Why static and dynamic perform as they do" below is the
+> prediction written before any measurement; "What the testbed showed" compares it with the
+> results, and "Results" has the numbers.
 
 ## Design
 
@@ -52,6 +53,10 @@ FIRST_TOUCH="1 0" bench/omp_sweep.sh       # multi-NUMA machines only: first-tou
 - With `OMP_PLACES=cores`, a place is a physical core. Beyond the core count (16 threads on
   an 8-core/16-thread CPU), `close` puts two threads on each core's place, so the top point
   measures SMT.
+- The testbed has no SMT but is hybrid: `lscpu -e=CPU,CORE,MAXMHZ` lists CPUs 0-7 as
+  performance cores (5.4-5.5 GHz) and CPUs 8-19 as efficiency cores (4.6 GHz). With
+  `close`, 1-8 threads run on P-cores only, 16 threads are 8 P + 8 E, and 20 threads use
+  every core.
 
 ## Why static and dynamic perform as they do
 
@@ -105,7 +110,50 @@ Other expectations to check:
   generation is short: `omp_simd` at N=1024 takes tens of microseconds per generation on
   one core.
 
+### What the testbed showed
+
+Measured with `bench/omp_sweep.sh` (bit-packed and SIMD at N = 1024, 4096, 16384, plus
+`omp_simd` at N = 32768); speedups are against one thread with the same schedule.
+
+- **Up to 8 threads (all P-cores) the prediction holds.** Static, guided and `dynamic,16`
+  scale almost linearly and within a few percent of each other: at N = 16384, static gives
+  8.08x for `omp_byte` and 7.44x for `omp_bitpack`, guided 7.92x for `omp_bitpack`.
+- **`dynamic,1` is worst where rows are cheapest, as predicted.** `omp_simd` at N = 1024 runs
+  at 0.42x on 2 threads, slower than one thread. `omp_byte` rows hold 64x more work and lose
+  much less.
+- **Beyond 8 threads the prediction fails, because of the hybrid CPU.** Threads 9-20 run on
+  E-cores. Static (and guided, whose first chunks are about N/T rows) gives every thread the
+  same rows, so the P-cores wait for the E-cores at the barrier every generation.
+  `dynamic,16` lets fast cores take more chunks and keeps scaling:
+
+  | `omp_bitpack`, N = 16384 | 1 | 2 | 4 | 8 | 16 | 20 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | static | 1.00x | 1.99x | 3.94x | 7.44x | 1.29x | 1.55x |
+  | guided | 1.00x | 1.99x | 3.97x | 7.92x | 1.32x | 1.59x |
+  | dynamic,16 | 1.00x | 1.93x | 3.88x | 7.60x | 7.79x | 6.78x |
+  | dynamic,1 | 1.00x | 1.75x | 3.20x | 5.89x | 6.28x | 5.85x |
+
+  The drop under static is larger than the 4.6 vs 5.4 GHz clock difference alone predicts, so
+  the E-cores are the trigger but not the whole explanation; we did not isolate the rest.
+  The uniform-work assumption that makes static optimal holds per row, but not per thread
+  once the threads run on cores of different speeds.
+- **Memory-bound runs hide the slow cores.** `omp_byte` at N = 16384 does not collapse under
+  static (12.96x at 16 threads), and neither does `omp_simd` at N = 32768 (3.65x at 16 vs
+  3.43x at 8): when every thread waits on DRAM, the E-cores' lower compute speed matters
+  little.
+- **`omp_byte` reaches the DRAM ceiling.** At N = 16384 (2 x 256 MiB) it runs at 37.0 GiB/s
+  with `dynamic,16` on 16 threads, 95% of STREAM Triad. Its 15.1x over one thread exceeds the
+  thread count because one core alone pulls only 2.45 GiB/s from DRAM.
+- **Cache-resident runs exceed STREAM, as predicted.** The testbed's L3 is 36 MiB (STREAM's
+  LLC), plus 3 MiB of L2 per P-core. `omp_byte` at N = 4096 (2 x 16 MiB) shows 145% of
+  STREAM and `omp_simd` at N = 16384 (2 x 32 MiB) 184%. At N = 32768 (2 x 128 MiB)
+  `omp_simd` falls to 41.8 GiB/s, 108% of STREAM Triad and close to STREAM Copy
+  (41.1 GiB/s), which is the DRAM-bound rate for the SIMD kernel.
+
 ## NUMA and first touch
+
+The testbed is a single-socket desktop CPU with one NUMA node, so the first-touch comparison
+(`FIRST_TOUCH="1 0"`) was not run; all results use `GOL_OMP_FIRST_TOUCH=1`.
 
 Run `lscpu | grep 'NUMA node(s)'` on the benchmark machine. The dev laptop (i7-1255U) has
 1 NUMA node (docs/hardware.md), and so does a single-CCD desktop part such as the Ryzen 7
@@ -121,7 +169,9 @@ computes it later, so first touch helps far less there. That is another argument
 
 ## Results
 
-Not measured yet. On a Linux machine with GCC and OpenMP:
+Measured on the course testbed (host `25-265K-10L-5070`). Raw rows:
+`bench/results/omp/25-265K-10L-5070.csv`; STREAM: `bench/results/stream_25-265K-10L-5070.txt`
+(Triad 38.8 GiB/s, 144 MiB per array, 20 threads). To reproduce:
 
 ```
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && ctest --test-dir build --output-on-failure
@@ -131,14 +181,22 @@ bench/summarize.py                   # cells/s, GiB/s, speedup vs byte, % of STR
 bench/omp_sweep.sh && bench/summarize_omp.py
 ```
 
-| N | impl | best schedule | threads | cells/s | GiB/s | speedup vs byte | % of STREAM |
+Best schedule and thread count per impl and N (median of 5 runs; speedup is over one
+thread with the same schedule):
+
+| N | impl | best schedule | threads | cells/s | GiB/s | speedup vs 1 thread | % of STREAM |
 |---:|---|---|---:|---:|---:|---:|---:|
-| 1024 | omp_byte | | | | | | |
-| 1024 | omp_bitpack | | | | | | |
-| 1024 | omp_simd | | | | | | |
-| 4096 | omp_byte | | | | | | |
-| 4096 | omp_bitpack | | | | | | |
-| 4096 | omp_simd | | | | | | |
-| 16384 | omp_byte | | | | | | |
-| 16384 | omp_bitpack | | | | | | |
-| 16384 | omp_simd | | | | | | |
+| 1024 | omp_byte | guided | 8 | 2.148e10 | 40.01 | 7.24x | 103% (cache) |
+| 1024 | omp_bitpack | guided | 8 | 7.342e10 | 17.09 | 4.91x | 44% |
+| 1024 | omp_simd | static | 8 | 1.133e11 | 26.39 | 3.23x | 68% |
+| 4096 | omp_byte | dynamic,16 | 16 | 3.023e10 | 56.31 | 9.54x | 145% (cache) |
+| 4096 | omp_bitpack | guided | 8 | 1.210e11 | 28.18 | 7.54x | 73% |
+| 4096 | omp_simd | guided | 8 | 3.534e11 | 82.29 | 7.02x | 212% (cache) |
+| 16384 | omp_byte | dynamic,16 | 16 | 1.986e10 | 37.00 | 15.09x | 95% |
+| 16384 | omp_bitpack | guided | 8 | 1.350e11 | 31.43 | 7.92x | 81% |
+| 16384 | omp_simd | dynamic,16 | 16 | 3.063e11 | 71.31 | 6.33x | 184% (cache) |
+| 32768 | omp_simd | guided | 16 | 1.795e11 | 41.80 | 3.75x | 108% |
+
+"(cache)" marks runs whose two buffers fit, or mostly fit, in the L2 + L3 caches, so their
+GiB/s is not DRAM bandwidth. One point is an outlier: `omp_byte`, N = 4096, static, 8 threads
+gave 2.40x while its neighbors are near 8x; it was not rerun.

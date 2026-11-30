@@ -1,0 +1,15 @@
+gpu_copy: NVIDIA GeForce RTX 5070, 48 SMs, L2 48.0 MiB, 11.6 GiB global memory, 768 blocks x 256 threads, best of 20
+size_mib,method,gib_per_s
+16,vec16,2194.5
+16,byte,859.7
+16,memcpy,1980.9
+64,vec16,538.6
+64,byte,313.6
+64,memcpy,536.2
+256,vec16,534.2
+256,byte,318.2
+256,memcpy,535.2
+1024,vec16,534.2
+1024,byte,318.6
+1024,memcpy,534.7
+GPU copy kernel: 534.2 GiB/s (vec16, 1024 MiB per buffer)
